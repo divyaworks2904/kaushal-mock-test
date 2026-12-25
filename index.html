@@ -191,6 +191,19 @@
     .result-stat { padding: 15px; border-radius: 10px; background: #f4f6fa; }
     .result-stat strong { display: block; font-size: 21px; }
     .result-stat span { color: var(--muted); font-size: 12px; }
+    .score-total { margin: 18px 0 7px; color: var(--blue); font-size: clamp(32px, 6vw, 48px); font-weight: 800; letter-spacing: -.04em; }
+    .score-note { margin: 0 0 20px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .score-table-wrap, .review-table-wrap { overflow-x: auto; margin: 17px 0 24px; border: 1px solid var(--line); border-radius: 10px; }
+    .score-table, .review-table { width: 100%; border-collapse: collapse; text-align: left; }
+    .score-table th, .score-table td, .review-table th, .review-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+    .score-table th, .review-table th { color: #536078; background: #f5f7fb; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+    .score-table tr:last-child td, .review-table tr:last-child td { border-bottom: 0; }
+    .review-table td:nth-child(2) { white-space: normal; }
+    .review-table .status-correct { color: #176444; font-weight: 700; }
+    .review-table .status-partial { color: #8e5c0e; font-weight: 700; }
+    .review-table .status-incorrect { color: #a83239; font-weight: 700; }
+    .review-table .status-unanswered { color: var(--muted); }
+    .review-heading { margin: 24px 0 10px; font-size: 18px; }
 
     .modal-backdrop { position: fixed; inset: 0; z-index: 12; display: grid; place-items: center; padding: 18px; background: #081226a8; }
     .modal { width: min(440px, 100%); padding: 22px; border-radius: 13px; background: white; box-shadow: 0 20px 50px #0005; }
@@ -274,7 +287,7 @@
           <h2>Before you begin</h2>
           <ol class="instructions">
             <li>The three-hour countdown starts when you begin and continues if you refresh or reopen this page.</li>
-            <li>Use the question palette to jump between questions. Enter options such as <b>A</b>, <b>A, C</b>, or a numerical response in the answer field.</li>
+            <li>Use the question palette to jump between questions. Enter an option or set of options such as <b>A</b> or <b>A, C</b>, or enter a numerical response.</li>
             <li>Your entries and review flags are saved locally in this browser. The test automatically submits when time runs out.</li>
             <li>The source scans are shown as question pages. Solution pages and answer keys are excluded; printed Math answer lines have been removed.</li>
           </ol>
@@ -379,6 +392,26 @@
       { pdf: 22, subject: "Mathematics", qs: [51] }
     ].map((page, index) => ({ ...page, index, image: `assets/page-${String(page.pdf).padStart(2, "0")}.webp` }));
     const QUESTION_PAGE = new Map(PAGES.flatMap(page => page.qs.map(number => [number, page.index])));
+    const ANSWER_KEY = {
+      1: "C", 2: "B", 3: "D", 4: "A", 5: ["A", "C", "D"], 6: ["A", "C"], 7: ["B", "C", "D"],
+      8: "8", 9: "121", 10: "12", 11: "200", 12: "3", 13: "14", 14: "B", 15: "D", 16: "A", 17: "C",
+      18: "B", 19: "C", 20: "A", 21: "D", 22: ["A", "C", "D"], 23: ["A", "B", "C"], 24: ["A", "B", "D"],
+      25: "4", 26: "5", 27: "15", 28: "5", 29: "20", 30: "13", 31: "C", 32: "B", 33: "A", 34: "D",
+      35: "C", 36: "D", 37: "C", 38: "B", 39: ["A", "B"], 40: "B", 41: ["B", "C"],
+      42: "5", 43: "2", 44: "7225", 45: "7", 46: "3", 47: "4", 48: "A", 49: "C", 50: "A", 51: "A"
+    };
+    const MARKING_RULES = [
+      { from: 1, to: 4, type: "single" },
+      { from: 5, to: 7, type: "multiple" },
+      { from: 8, to: 13, type: "integer" },
+      { from: 14, to: 21, type: "single" },
+      { from: 22, to: 24, type: "multiple" },
+      { from: 25, to: 30, type: "integer" },
+      { from: 31, to: 38, type: "single" },
+      { from: 39, to: 41, type: "multiple" },
+      { from: 42, to: 47, type: "integer" },
+      { from: 48, to: 51, type: "single" }
+    ];
 
     const $ = selector => document.querySelector(selector);
     const introView = $("#introView");
@@ -545,6 +578,71 @@
       return { answered, marked, unanswered: questions.length - answered, total: questions.length };
     }
 
+    function questionSubject(number) {
+      if (number <= 17) return "Physics";
+      if (number <= 34) return "Chemistry";
+      return "Mathematics";
+    }
+
+    function markingRule(number) {
+      const rule = MARKING_RULES.find(item => number >= item.from && number <= item.to);
+      if (!rule) throw new Error(`No marking rule for question ${number}`);
+      return rule.type;
+    }
+
+    function normalizeOptions(value) {
+      return [...new Set(value.toUpperCase().match(/[A-D]/g) || [])].sort();
+    }
+
+    function scoreQuestion(number) {
+      const raw = responseValue(number).trim();
+      const expected = ANSWER_KEY[number];
+      if (!raw) return { number, expected, given: "", points: 0, status: "unanswered" };
+
+      const type = markingRule(number);
+      if (type === "multiple") {
+        const selected = normalizeOptions(raw);
+        const correct = expected;
+        const hasInvalidInput = !/^[A-D,\s]+$/i.test(raw) || selected.length === 0;
+        const hasWrongOption = hasInvalidInput || selected.some(option => !correct.includes(option));
+        if (hasWrongOption) return { number, expected, given: raw, points: -2, status: "incorrect" };
+        if (selected.length === correct.length) return { number, expected, given: raw, points: 4, status: "correct" };
+        return { number, expected, given: raw, points: selected.length, status: "partial" };
+      }
+
+      const isCorrect = type === "integer"
+        ? /^\d+$/.test(raw) && Number(raw) === Number(expected)
+        : raw.toUpperCase() === expected;
+      if (isCorrect) return { number, expected, given: raw, points: type === "integer" ? 4 : 3, status: "correct" };
+      return { number, expected, given: raw, points: type === "integer" ? 0 : -1, status: "incorrect" };
+    }
+
+    function calculateResults() {
+      const questions = allQuestions().map(scoreQuestion);
+      const subjects = ["Physics", "Chemistry", "Mathematics"].map(subject => {
+        const rows = questions.filter(question => questionSubject(question.number) === subject);
+        return {
+          subject,
+          score: rows.reduce((total, question) => total + question.points, 0),
+          maximum: 60,
+          correct: rows.filter(question => question.status === "correct").length,
+          partial: rows.filter(question => question.status === "partial").length,
+          incorrect: rows.filter(question => question.status === "incorrect").length,
+          unanswered: rows.filter(question => question.status === "unanswered").length
+        };
+      });
+      return {
+        questions,
+        subjects,
+        score: subjects.reduce((total, subject) => total + subject.score, 0),
+        maximum: 180
+      };
+    }
+
+    function displayAnswer(answer) {
+      return Array.isArray(answer) ? answer.join(", ") : answer;
+    }
+
     function openSubmitDialog() {
       const summary = counts();
       $("#confirmText").textContent = `You have answered ${summary.answered} of ${summary.total} questions and marked ${summary.marked} for review. You cannot change responses after submitting.`;
@@ -563,16 +661,46 @@
 
     function renderResult() {
       const summary = counts();
+      const results = calculateResults();
       const elapsed = Math.min(DURATION_MS, Math.max(0, (state.submittedAt || Date.now()) - state.startedAt));
       resultView.innerHTML = `
         <div class="result-card">
           <div class="eyebrow" style="color:#536db8">${state.autoSubmitted ? "Time is up" : "Test submitted"}</div>
           <h1>Attempt complete</h1>
-          <p>${state.autoSubmitted ? "The three-hour timer ended and your responses were submitted automatically." : "Your responses have been saved in this browser."} This practice page does not reveal correct answers or calculate a score.</p>
+          <p>${state.autoSubmitted ? "The three-hour timer ended and your responses were submitted automatically." : "Your responses have been saved in this browser."} Review your answer key and section-wise score below.</p>
+          <div class="score-total">${results.score} <span style="color:#7b879a;font-size:.55em;font-weight:650">/ ${results.maximum}</span></div>
+          <p class="score-note">Scored using the marking scheme printed in the paper. Multi-correct questions earn +4 for the exact set, +1 per correctly selected option when no incorrect option is selected, or −2 if any incorrect option is selected. Unanswered questions earn 0.</p>
           <div class="result-stats">
             <div class="result-stat"><strong>${summary.answered}</strong><span>Answered</span></div>
             <div class="result-stat"><strong>${summary.unanswered}</strong><span>Unanswered</span></div>
             <div class="result-stat"><strong>${formatTime(elapsed)}</strong><span>Time used</span></div>
+          </div>
+          <h2 class="review-heading">Subject scores</h2>
+          <div class="score-table-wrap">
+            <table class="score-table">
+              <thead><tr><th>Subject</th><th>Score</th><th>Correct</th><th>Partial</th><th>Incorrect</th><th>Blank</th></tr></thead>
+              <tbody>${results.subjects.map(subject => `
+                <tr><td>${subject.subject}</td><td><strong>${subject.score} / ${subject.maximum}</strong></td>
+                <td>${subject.correct}</td><td>${subject.partial}</td><td>${subject.incorrect}</td><td>${subject.unanswered}</td></tr>
+              `).join("")}</tbody>
+              <tfoot><tr><td><strong>Total</strong></td><td><strong>${results.score} / ${results.maximum}</strong></td>
+                <td colspan="4"></td></tr></tfoot>
+            </table>
+          </div>
+          <h2 class="review-heading">Question-wise answers</h2>
+          <div class="review-table-wrap">
+            <table class="review-table">
+              <thead><tr><th>Q</th><th>Your response</th><th>Correct answer</th><th>Score</th><th>Result</th></tr></thead>
+              <tbody>${results.questions.map(question => `
+                <tr>
+                  <td>${question.number}</td>
+                  <td>${escapeAttribute(question.given || "—")}</td>
+                  <td>${displayAnswer(question.expected)}</td>
+                  <td>${question.points > 0 ? "+" : ""}${question.points}</td>
+                  <td class="status-${question.status}">${question.status === "partial" ? "Partial" : question.status[0].toUpperCase() + question.status.slice(1)}</td>
+                </tr>
+              `).join("")}</tbody>
+            </table>
           </div>
           <button class="button secondary" id="newAttempt" type="button">Start a new attempt</button>
         </div>`;
